@@ -26,10 +26,11 @@ from app.services.merchant_matcher import seed_default_merchant_rules
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    settings.validate_production_secrets()
-    # Ensure schema exists for fresh local SQLite development;
-    # production deployments should run `alembic upgrade head`.
-    Base.metadata.create_all(bind=engine)
+    settings.validate_production_config()
+    if not settings.is_production:
+        # Ensure schema exists for fresh local SQLite development/testing.
+        # Production deployments must run `alembic upgrade head` explicitly.
+        Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_default_merchant_rules(db)
     yield

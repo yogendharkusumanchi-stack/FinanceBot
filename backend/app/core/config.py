@@ -4,11 +4,14 @@ import ipaddress
 from pathlib import Path
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-DEFAULT_DB_PATH = BACKEND_DIR / "financebot.db"
+DEFAULT_DB_PATH = (BACKEND_DIR / "financebot.db").resolve()
+DEFAULT_DB_URL = f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "ml" / "artifacts" / "expense_categorizer.joblib"
 DEFAULT_METRICS_PATH = PROJECT_ROOT / "ml" / "artifacts" / "metrics.json"
 
@@ -63,6 +66,42 @@ def _is_repeating_pattern(value: str) -> bool:
     return False
 
 
+def _resolve_sqlite_url(url: str) -> str:
+    """Resolve relative SQLite file URLs against BACKEND_DIR so cwd never changes the DB."""
+    scheme_sep = ":///"
+    if scheme_sep not in url:
+        # Handles 'sqlite://' and 'sqlite:' (in-memory)
+        return url
+
+    prefix, remainder = url.split(scheme_sep, 1)
+    if "?" in remainder:
+        path_part, query_part = remainder.split("?", 1)
+        query_suffix = f"?{query_part}"
+    else:
+        path_part, query_suffix = remainder, ""
+
+    if not path_part or path_part == ":memory:":
+        return url
+
+    # Already an absolute POSIX path (e.g. sqlite:////abs/path.db -> path_part starts with '/')
+    # or Windows drive path (e.g. sqlite:///C:/path.db -> path_part[1] == ':')
+    if path_part.startswith("/") or (len(path_part) >= 2 and path_part[1] == ":"):
+        return url
+
+    resolved = (BACKEND_DIR / path_part).resolve()
+    return f"{prefix}:///{resolved.as_posix()}{query_suffix}"
+
+
+def redact_database_url(url: str | None) -> str:
+    """Return a safe-to-log database URL with any password masked."""
+    if not url or not url.strip():
+        return "<unset>"
+    try:
+        return make_url(url.strip()).render_as_string(hide_password=True)
+    except (ArgumentError, ValueError):
+        return "<invalid-database-url>"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),
@@ -75,7 +114,11 @@ class Settings(BaseSettings):
     environment: str = "development"
 
     # Database: SQLite for local dev, PostgreSQL for production (Supabase / Render)
-    database_url: str = f"sqlite:///{DEFAULT_DB_PATH}"
+    database_url: str = Field(default=DEFAULT_DB_URL, repr=False)
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_recycle_seconds: int = 1800
+    db_pool_timeout_seconds: int = 30
 
     # Authentication / JWT
     jwt_secret_key: str = Field(default=DEV_DEFAULT_JWT_SECRET, repr=False)
@@ -117,14 +160,29 @@ class Settings(BaseSettings):
 
     @field_validator("database_url", mode="before")
     @classmethod
-    def normalize_database_url(cls, value: str) -> str:
-        if not value:
-            return f"sqlite:///{DEFAULT_DB_PATH}"
-        if value.startswith("postgres://"):
-            return value.replace("postgres://", "postgresql+psycopg://", 1)
-        if value.startswith("postgresql://") and "+psycopg" not in value:
-            return value.replace("postgresql://", "postgresql+psycopg://", 1)
-        return value
+    def normalize_database_url(cls, value: str | None) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            return ""
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        if cleaned.startswith("postgres://"):
+            return cleaned.replace("postgres://", "postgresql+psycopg://", 1)
+        if cleaned.startswith("postgresql://") and "+psycopg" not in cleaned:
+            return cleaned.replace("postgresql://", "postgresql+psycopg://", 1)
+        if cleaned.startswith("sqlite"):
+            return _resolve_sqlite_url(cleaned)
+        return cleaned
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() == "production"
+
+    @property
+    def is_sqlite_database(self) -> bool:
+        return self.database_url.strip().lower().startswith("sqlite")
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -176,9 +234,52 @@ class Settings(BaseSettings):
                 "Generate one with: python -c \"import secrets; print(secrets.token_urlsafe(48))\""
             )
 
+    def validate_production_database(self) -> None:
+        if not self.is_production:
+            return
+
+        url_str = (self.database_url or "").strip()
+        if not url_str:
+            raise RuntimeError(
+                "DATABASE_URL is required in production and must point to a PostgreSQL database."
+            )
+
+        if url_str.lower().startswith("sqlite"):
+            raise RuntimeError(
+                "SQLite is not supported in production. Configure DATABASE_URL with a PostgreSQL connection string."
+            )
+
+        try:
+            parsed = make_url(url_str)
+        except (ArgumentError, ValueError) as exc:
+            raise RuntimeError(
+                "DATABASE_URL is not a valid PostgreSQL connection string."
+            ) from exc
+
+        if not parsed.drivername.lower().startswith("postgresql"):
+            raise RuntimeError(
+                "Production DATABASE_URL must use a PostgreSQL dialect (postgresql+psycopg://...)."
+            )
+
+        if not parsed.host or not parsed.database:
+            raise RuntimeError(
+                "Production DATABASE_URL must include both a host and database name."
+            )
+
+        if parsed.host.upper() == "HOST" or parsed.password == "PASSWORD":
+            raise RuntimeError(
+                "Production DATABASE_URL must not use placeholder host or password values."
+            )
+
+    def validate_production_config(self) -> None:
+        self.validate_production_secrets()
+        self.validate_production_database()
+
     @model_validator(mode="after")
     def _enforce_production_config(self) -> "Settings":
-        self.validate_production_secrets()
+        if not self.is_production and not (self.database_url or "").strip():
+            self.database_url = DEFAULT_DB_URL
+        self.validate_production_config()
         return self
 
 

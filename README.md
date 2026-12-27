@@ -67,6 +67,8 @@ cp .env.example .env
 
 API docs will be available at `http://127.0.0.1:8000/docs` and health status at `http://127.0.0.1:8000/health`.
 
+> **Local SQLite path note:** Relative SQLite URLs such as `sqlite:///./financebot.db` are always resolved relative to `backend/` (so launching Uvicorn from either the repository root or `backend/` targets `backend/financebot.db` and avoids accidentally creating a second empty SQLite database in the root directory). In production (`ENVIRONMENT=production`), `DATABASE_URL` must be a PostgreSQL URL and schema changes are managed exclusively through `alembic upgrade head` (automatic `Base.metadata.create_all()` is disabled).
+
 ### 2. Frontend
 
 In a second terminal:

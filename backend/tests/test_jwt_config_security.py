@@ -19,13 +19,25 @@ def _clear_jwt_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_production_accepts_strong_random_secrets(monkeypatch: pytest.MonkeyPatch):
     _clear_jwt_env(monkeypatch)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    prod_db_url = "postgresql+psycopg://db.internal:5432/financebot"
     url_safe_secret = secrets.token_urlsafe(48)
-    cfg = Settings(_env_file=None, environment="production", jwt_secret_key=url_safe_secret)
+    cfg = Settings(
+        _env_file=None,
+        environment="production",
+        jwt_secret_key=url_safe_secret,
+        database_url=prod_db_url,
+    )
     cfg.validate_production_secrets()
     assert url_safe_secret not in repr(cfg)
 
     hex_secret = secrets.token_hex(24)  # 48 chars
-    cfg_hex = Settings(_env_file=None, environment="production", jwt_secret_key=hex_secret)
+    cfg_hex = Settings(
+        _env_file=None,
+        environment="production",
+        jwt_secret_key=hex_secret,
+        database_url=prod_db_url,
+    )
     cfg_hex.validate_production_secrets()
     assert hex_secret not in repr(cfg_hex)
 

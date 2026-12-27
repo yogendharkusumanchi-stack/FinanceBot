@@ -14,18 +14,20 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-config.set_main_option("sqlalchemy.url", settings.database_url)
+settings.validate_production_database()
+# Escape '%' for Python's configparser interpolation (e.g. URL-encoded DB passwords).
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
-    url = config.get_main_option("sqlalchemy.url")
+    url = settings.database_url
     context.configure(
         url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=url.startswith("sqlite") if url else False,
+        render_as_batch=url.lower().startswith("sqlite") if url else False,
     )
     with context.begin_transaction():
         context.run_migrations()

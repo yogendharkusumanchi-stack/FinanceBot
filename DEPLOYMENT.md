@@ -6,8 +6,25 @@
 
 1. Create a new Supabase project at https://supabase.com.
 2. Go to **Project Settings → Database → Connection string** and copy the URI (`postgresql://...`).
-3. If using Python `psycopg` v3, the backend automatically normalizes `postgres://` and `postgresql://` to `postgresql+psycopg://`.
-4. Ensure Row Level Security / network access is restricted appropriately and keep the database password secret. (Never commit it to Git.)
+3. The backend automatically normalizes `postgres://` and `postgresql://` to `postgresql+psycopg://` (using `psycopg[binary]` v3). Append `?sslmode=require` if your provider requires TLS.
+4. Production startup **never** falls back silently to SQLite and **never** runs `Base.metadata.create_all()`. Missing, empty, placeholder, invalid, or SQLite `DATABASE_URL` values cause startup to fail immediately with a redacted error.
+5. Optional PostgreSQL pool tuning environment variables:
+   - `DB_POOL_SIZE` (default `5`)
+   - `DB_MAX_OVERFLOW` (default `10`)
+   - `DB_POOL_RECYCLE_SECONDS` (default `1800`)
+   - `DB_POOL_TIMEOUT_SECONDS` (default `30`)
+6. Ensure Row Level Security / network access is restricted appropriately and keep the database password secret. (Never commit it to Git.)
+
+### Schema Migrations (Alembic)
+
+Alembic is the sole mechanism for creating and updating production schemas. `backend/migrations/env.py` reads `DATABASE_URL` directly from `app.core.config.settings` (escaping `%` for `configparser` and validating production rules before connecting):
+
+```bash
+cd backend
+alembic upgrade head
+```
+
+Automatic `Base.metadata.create_all()` is disabled when `ENVIRONMENT=production` to prevent accidental schema drift or bypassing versioned migrations.
 
 ## 2. Backend — Render
 
@@ -21,14 +38,14 @@ This repository includes [render.yaml](render.yaml).
    - **Health check path**: `/health`
 4. Set required environment variables in the Render dashboard:
    - `ENVIRONMENT=production`
-   - `DATABASE_URL=<your Supabase PostgreSQL connection string>`
+   - `DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require`
    - `JWT_SECRET_KEY=<strong random 48+ char secret>` (generate via `python -c "import secrets; print(secrets.token_urlsafe(48))"`)
    - `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`
    - `CATEGORIZATION_CONFIDENCE_THRESHOLD=0.55`
    - `DEFAULT_TIMEZONE=Asia/Kolkata`
    - `DEFAULT_CURRENCY=INR`
 
-Note: Production startup intentionally fails if `JWT_SECRET_KEY` is missing, shorter than 32 characters, or still uses the development default.
+Note: Production startup intentionally fails if `JWT_SECRET_KEY` is missing, shorter than 48 characters, weak/predictable, or still uses a placeholder/development default — or if `DATABASE_URL` is missing, invalid, or points to SQLite.
 
 ## 3. Frontend — Vercel
 
