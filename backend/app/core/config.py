@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 from pathlib import Path
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -59,6 +60,11 @@ class Settings(BaseSettings):
     rate_limit_categorize_per_minute: int = 60
     rate_limit_export_per_minute: int = 20
 
+    # Proxy header trust configuration (secure default: do NOT trust X-Forwarded-For)
+    trust_proxy_headers: bool = False
+    trusted_proxy_ips: str = ""  # Comma-separated IPs or CIDRs (e.g. "127.0.0.1,10.0.0.0/8")
+    trusted_proxy_hop_count: int = 1
+
     @field_validator("database_url", mode="before")
     @classmethod
     def normalize_database_url(cls, value: str) -> str:
@@ -73,6 +79,19 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def trusted_proxy_networks(self) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+        networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for raw in self.trusted_proxy_ips.split(","):
+            entry = raw.strip()
+            if not entry:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                continue
+        return networks
 
     def validate_production_secrets(self) -> None:
         if self.environment.lower() == "production":
