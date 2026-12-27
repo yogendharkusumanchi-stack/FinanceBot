@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 from pathlib import Path
-from pydantic import field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,6 +11,56 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = BACKEND_DIR / "financebot.db"
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "ml" / "artifacts" / "expense_categorizer.joblib"
 DEFAULT_METRICS_PATH = PROJECT_ROOT / "ml" / "artifacts" / "metrics.json"
+
+DEV_DEFAULT_JWT_SECRET = "dev-only-insecure-secret-change-in-production-min-32-chars"
+MIN_PRODUCTION_JWT_SECRET_LENGTH = 48
+MIN_PRODUCTION_JWT_UNIQUE_CHARS = 12
+
+_PLACEHOLDER_SECRET_MARKERS = (
+    "dev-only",
+    "insecure-secret",
+    "replace-with",
+    "change-in-production",
+    "change-me",
+    "changeme",
+    "your-secret",
+    "your_secret",
+    "placeholder",
+    "example-secret",
+    "example_secret",
+    "dummy-secret",
+    "test-secret",
+    "sample-secret",
+    "default-secret",
+    "super-secret",
+    "secret-key-here",
+    "insert-secret",
+    "generate-a-strong",
+    "at-least-32-characters",
+    "at-least-48-characters",
+)
+
+_PREDICTABLE_SECRET_SUBSTRINGS = (
+    "0123456789abcdef",
+    "0123456789",
+    "abcdefghij",
+    "qwertyuiop",
+    "asdfghjkl",
+    "password123",
+)
+
+
+def _is_repeating_pattern(value: str) -> bool:
+    """Return True if value is formed by repeating a short period (< len/2)."""
+    n = len(value)
+    if n == 0:
+        return True
+    max_period = min(24, n // 2)
+    for period in range(1, max_period + 1):
+        chunk = value[:period]
+        if (chunk * ((n // period) + 1))[:n] == value:
+            return True
+    return False
 
 
 class Settings(BaseSettings):
@@ -28,7 +78,7 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{DEFAULT_DB_PATH}"
 
     # Authentication / JWT
-    jwt_secret_key: str = "dev-only-insecure-secret-change-in-production-min-32-chars"
+    jwt_secret_key: str = Field(default=DEV_DEFAULT_JWT_SECRET, repr=False)
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440  # 24 hours
 
@@ -94,15 +144,42 @@ class Settings(BaseSettings):
         return networks
 
     def validate_production_secrets(self) -> None:
-        if self.environment.lower() == "production":
-            if (
-                not self.jwt_secret_key
-                or "dev-only-insecure-secret" in self.jwt_secret_key
-                or len(self.jwt_secret_key) < 32
-            ):
-                raise RuntimeError(
-                    "JWT_SECRET_KEY must be set to a strong secret (>= 32 chars) in production."
-                )
+        if self.environment.strip().lower() != "production":
+            return
+
+        secret = (self.jwt_secret_key or "").strip()
+        if not secret:
+            raise RuntimeError(
+                "JWT_SECRET_KEY is required in production and must be a strong random secret (>= 48 characters)."
+            )
+
+        lower = secret.lower()
+        if secret == DEV_DEFAULT_JWT_SECRET or any(
+            marker in lower for marker in _PLACEHOLDER_SECRET_MARKERS
+        ):
+            raise RuntimeError(
+                "JWT_SECRET_KEY must not be a default development or placeholder value in production."
+            )
+
+        if len(secret) < MIN_PRODUCTION_JWT_SECRET_LENGTH:
+            raise RuntimeError(
+                f"JWT_SECRET_KEY must be at least {MIN_PRODUCTION_JWT_SECRET_LENGTH} characters long in production."
+            )
+
+        if (
+            len(set(secret)) < MIN_PRODUCTION_JWT_UNIQUE_CHARS
+            or _is_repeating_pattern(secret)
+            or any(pattern in lower for pattern in _PREDICTABLE_SECRET_SUBSTRINGS)
+        ):
+            raise RuntimeError(
+                "JWT_SECRET_KEY appears too weak or predictable for production. "
+                "Generate one with: python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+            )
+
+    @model_validator(mode="after")
+    def _enforce_production_config(self) -> "Settings":
+        self.validate_production_secrets()
+        return self
 
 
 settings = Settings()
