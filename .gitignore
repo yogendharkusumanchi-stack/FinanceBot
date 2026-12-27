@@ -1,0 +1,50 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env
+
+# Python / Virtual Environments
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Local SQLite databases & personal financial data
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+backend/financebot.db
+uploads/
+exports/
+*_export.csv
+*.local.csv
+personal_*.csv
+statement*.csv
+
+# Logs, caches, and temporary files
+*.log
+*.tmp
+.cache/
+
+# Generated ML binary artifacts (rebuilt via ml/train.py; avoids committing retrained user vocabulary)
+ml/artifacts/*.joblib
+
+# Node / Frontend build artifacts
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/tsconfig.tsbuildinfo
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
