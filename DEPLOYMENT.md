@@ -55,10 +55,23 @@ Note: Production startup intentionally fails if `JWT_SECRET_KEY` is missing, sho
    - **Framework Preset**: Vite
    - **Build Command**: `npm run build`
    - **Output Directory**: `dist`
-4. Add environment variable:
-   - `VITE_API_BASE_URL=https://<your-render-backend>.onrender.com`
+4. Add environment variable (replace with your real deployed Render URL):
+   - `VITE_API_BASE_URL=https://YOUR-RENDER-SERVICE.onrender.com`
 5. Deploy. [frontend/vercel.json](frontend/vercel.json) already configures SPA rewrites.
-6. Update Render's `CORS_ORIGINS` to include the exact deployed Vercel URL and redeploy the backend if needed.
+6. Update Render's `CORS_ORIGINS` to include the exact deployed Vercel HTTPS origin (replace with your real domain) and redeploy the backend if needed.
+
+### Local vs. Production Origin Matrix
+
+| Variable | Local Development | Production (Render / Vercel) |
+| --- | --- | --- |
+| Backend `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | `https://YOUR-VERCEL-PROJECT.vercel.app` (explicit HTTPS only; no `*`, `null`, paths, or localhost) |
+| Frontend `VITE_API_BASE_URL` | `http://127.0.0.1:8000` (or unset for Vite `/api` proxy) | `https://YOUR-RENDER-SERVICE.onrender.com` (required; HTTPS only; no localhost) |
+
+**Important security notes:**
+- Placeholder domains above must be replaced with your real Vercel and Render URLs during deployment.
+- Every `VITE_*` variable is embedded into the public browser bundle — **never** place backend secrets, `JWT_SECRET_KEY`, `DATABASE_URL`, or private API keys in `frontend/.env` or Vercel `VITE_*` variables.
+- Production startup rejects missing, wildcard (`*`), `null`, malformed, `http://`, or localhost `CORS_ORIGINS`.
+- Production frontend builds reject missing, malformed, `http://`, or localhost `VITE_API_BASE_URL` values at startup instead of silently calling localhost.
 
 ## 4. Pre-Deployment Security Checklist
 

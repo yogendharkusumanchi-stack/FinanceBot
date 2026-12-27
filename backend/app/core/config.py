@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 from pathlib import Path
+from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
@@ -12,6 +13,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = (BACKEND_DIR / "financebot.db").resolve()
 DEFAULT_DB_URL = f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+DEFAULT_DEV_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "ml" / "artifacts" / "expense_categorizer.joblib"
 DEFAULT_METRICS_PATH = PROJECT_ROOT / "ml" / "artifacts" / "metrics.json"
 
@@ -102,6 +105,46 @@ def redact_database_url(url: str | None) -> str:
         return "<invalid-database-url>"
 
 
+def _validate_cors_origin(raw_origin: str, *, is_production: bool) -> str:
+    """Validate and normalize a single CORS origin string (scheme://host[:port])."""
+    origin = raw_origin.strip()
+    if not origin:
+        raise RuntimeError("CORS_ORIGINS must not contain empty entries.")
+    if "*" in origin or origin.lower() == "null":
+        raise RuntimeError("CORS_ORIGINS must not contain wildcard ('*') or 'null' origins.")
+
+    parsed = urlsplit(origin)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise RuntimeError("CORS_ORIGINS entries must use http:// or https:// scheme.")
+    if not parsed.netloc or not parsed.hostname:
+        raise RuntimeError("CORS_ORIGINS entries must be valid origins (scheme://host[:port]).")
+    if parsed.username is not None or parsed.password is not None:
+        raise RuntimeError("CORS_ORIGINS entries must not include credentials.")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise RuntimeError("CORS_ORIGINS entries must not include paths, query strings, or fragments.")
+
+    # Touch parsed.port to reject malformed ports (e.g. ":abc" or out-of-range)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise RuntimeError("CORS_ORIGINS entry contains an invalid port.") from exc
+
+    hostname = parsed.hostname.lower()
+    if is_production:
+        if scheme != "https":
+            raise RuntimeError("Production CORS_ORIGINS entries must use https://.")
+        if hostname in _LOCAL_HOSTS or hostname.endswith(".localhost"):
+            raise RuntimeError("Production CORS_ORIGINS must not include localhost or loopback origins.")
+
+    if ":" in hostname and not hostname.startswith("["):
+        host_fmt = f"[{hostname}]"
+    else:
+        host_fmt = hostname
+    port_suffix = f":{port}" if port is not None else ""
+    return f"{scheme}://{host_fmt}{port_suffix}"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=str(BACKEND_DIR / ".env"),
@@ -125,8 +168,8 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440  # 24 hours
 
-    # CORS (comma-separated origins)
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    # CORS (comma-separated explicit origins; defaults to local dev origins outside production)
+    cors_origins: str = ""
 
     # NLP / ML settings
     ml_model_path: str = str(DEFAULT_MODEL_PATH)
@@ -186,7 +229,14 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        raw = (self.cors_origins or "").strip()
+        if not raw:
+            return []
+        return [
+            _validate_cors_origin(o, is_production=self.is_production)
+            for o in raw.split(",")
+            if o.strip()
+        ]
 
     @property
     def trusted_proxy_networks(self) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
@@ -271,14 +321,35 @@ class Settings(BaseSettings):
                 "Production DATABASE_URL must not use placeholder host or password values."
             )
 
+    def validate_production_cors(self) -> None:
+        raw = (self.cors_origins or "").strip()
+        if self.is_production and not raw:
+            raise RuntimeError(
+                "CORS_ORIGINS is required in production and must list explicit https:// frontend origin(s)."
+            )
+        if not raw:
+            return
+        entries = [part.strip() for part in raw.split(",")]
+        non_empty = [part for part in entries if part]
+        if self.is_production and not non_empty:
+            raise RuntimeError(
+                "CORS_ORIGINS is required in production and must list explicit https:// frontend origin(s)."
+            )
+        for origin in non_empty:
+            _validate_cors_origin(origin, is_production=self.is_production)
+
     def validate_production_config(self) -> None:
         self.validate_production_secrets()
         self.validate_production_database()
+        self.validate_production_cors()
 
     @model_validator(mode="after")
     def _enforce_production_config(self) -> "Settings":
-        if not self.is_production and not (self.database_url or "").strip():
-            self.database_url = DEFAULT_DB_URL
+        if not self.is_production:
+            if not (self.database_url or "").strip():
+                self.database_url = DEFAULT_DB_URL
+            if not (self.cors_origins or "").strip():
+                self.cors_origins = DEFAULT_DEV_CORS_ORIGINS
         self.validate_production_config()
         return self
 

@@ -23,6 +23,7 @@ def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
     monkeypatch.delenv("ENVIRONMENT", raising=False)
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
 
 
 def _strong_secret() -> str:
@@ -81,6 +82,7 @@ def test_postgresql_urls_normalized_and_recognized(monkeypatch: pytest.MonkeyPat
         environment="production",
         jwt_secret_key=jwt_sec,
         database_url="postgres://appuser:s3cr3tVal@db.example.internal:5432/financebot",
+        cors_origins="https://app.example.com",
     )
     assert c1.database_url == "postgresql+psycopg://appuser:s3cr3tVal@db.example.internal:5432/financebot"
     assert c1.is_sqlite_database is False
@@ -91,6 +93,7 @@ def test_postgresql_urls_normalized_and_recognized(monkeypatch: pytest.MonkeyPat
         environment="production",
         jwt_secret_key=jwt_sec,
         database_url="postgresql://appuser:s3cr3tVal@db.example.internal:5432/financebot?sslmode=require",
+        cors_origins="https://app.example.com",
     )
     assert c2.database_url == (
         "postgresql+psycopg://appuser:s3cr3tVal@db.example.internal:5432/financebot?sslmode=require"
@@ -101,6 +104,7 @@ def test_postgresql_urls_normalized_and_recognized(monkeypatch: pytest.MonkeyPat
         environment="production",
         jwt_secret_key=jwt_sec,
         database_url="postgresql+psycopg://appuser:s3cr3tVal@db.example.internal:5432/financebot",
+        cors_origins="https://app.example.com",
     )
     assert c3.database_url.startswith("postgresql+psycopg://")
 
@@ -192,6 +196,7 @@ def test_production_lifespan_skips_create_all(monkeypatch: pytest.MonkeyPatch):
         "database_url",
         "postgresql+psycopg://appuser:dummy@db.example.internal:5432/financebot",
     )
+    monkeypatch.setattr(settings, "cors_origins", "https://app.example.com")
     monkeypatch.setattr(main_module.Base.metadata, "create_all", fake_create_all)
     monkeypatch.setattr(main_module, "seed_default_merchant_rules", lambda _db: 0)
 

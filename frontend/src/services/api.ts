@@ -29,12 +29,14 @@ import type {
   TrendsResponse,
   User,
 } from '../types';
+import { resolveApiBaseUrl } from './apiConfig';
 
 const TOKEN_STORAGE_KEY = 'ledgerlens_access_token';
 const USER_STORAGE_KEY = 'ledgerlens_user';
 
-const API_BASE_URL = (
-  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '/api'
+const API_BASE_URL = resolveApiBaseUrl(
+  import.meta.env.VITE_API_BASE_URL as string | undefined,
+  import.meta.env.PROD
 );
 
 export const apiClient = axios.create({
@@ -100,10 +102,10 @@ export function extractErrorMessage(err: unknown, fallback = 'Something went wro
       const isBrowserCrossOrigin =
         API_BASE_URL.startsWith('http://') || API_BASE_URL.startsWith('https://');
       if (isBrowserCrossOrigin) {
-        return (
-          `Cannot reach the backend server at ${API_BASE_URL}. ` +
-          'Ensure the FastAPI server is running on port 8000 and allows requests from this browser origin (CORS).'
-        );
+        return import.meta.env.PROD
+          ? 'Cannot reach the backend service. Please verify your connection and try again.'
+          : `Cannot reach the backend server at ${API_BASE_URL}. ` +
+              'Ensure the FastAPI server is running and allows requests from this browser origin (CORS).';
       }
       return (
         'Unable to connect to the backend API. ' +
