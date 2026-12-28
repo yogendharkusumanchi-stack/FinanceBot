@@ -28,3 +28,6 @@ tzdata==2026.6
 # Testing
 pytest==9.2.0
 httpx==0.29.0
+
+# Optional Distributed Cache / Rate Limiting
+redis==5.3.1

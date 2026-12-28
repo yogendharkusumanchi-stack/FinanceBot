@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 
 from app.core.config import settings
-from app.core.redis_client import get_redis_client
+from app.core.redis_client import get_redis_client, mark_redis_unavailable
 from app.services.assistant.date_parser import PeriodRange
+
+logger = logging.getLogger(__name__)
 
 CONTEXT_TTL_SECONDS = settings.assistant_context_ttl_seconds
 
@@ -100,8 +103,12 @@ class ContextStore:
             try:
                 raw = redis.get(self._redis_key(owner_id, session_id))
                 return _deserialize(raw) if raw else None
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Redis context get failed (%s); falling back to process-local memory.",
+                    type(exc).__name__,
+                )
+                mark_redis_unavailable(exc, failed_client=redis)
 
         key = self._key(owner_id, session_id)
         now = datetime.now(timezone.utc)
@@ -121,8 +128,12 @@ class ContextStore:
             try:
                 redis.setex(self._redis_key(owner_id, session_id), self._ttl_seconds, _serialize(ctx))
                 return
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Redis context set failed (%s); falling back to process-local memory.",
+                    type(exc).__name__,
+                )
+                mark_redis_unavailable(exc, failed_client=redis)
 
         key = self._key(owner_id, session_id)
         with self._lock:
@@ -139,8 +150,12 @@ class ContextStore:
                         redis.delete(*keys)
                 else:
                     redis.delete(self._redis_key(owner_id, session_id))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Redis context clear failed (%s); clearing process-local memory.",
+                    type(exc).__name__,
+                )
+                mark_redis_unavailable(exc, failed_client=redis)
 
         with self._lock:
             if session_id is None:

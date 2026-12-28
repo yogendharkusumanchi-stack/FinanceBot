@@ -47,6 +47,14 @@ This repository includes [render.yaml](render.yaml).
 
 Note: Production startup intentionally fails if `JWT_SECRET_KEY` is missing, shorter than 48 characters, weak/predictable, or still uses a placeholder/development default — or if `DATABASE_URL` is missing, invalid, or points to SQLite.
 
+### Optional Redis (Shared Rate Limiting & Assistant Context)
+
+Redis is **optional** and currently disabled by default in `render.yaml` and local `.env`:
+- **Without `REDIS_URL` (in-memory fallback):** Rate limiting and assistant conversation context run in process-local memory. This is safe for local development and single-worker deployments, but limits are **not shared** across multiple workers or instances.
+- **With `REDIS_URL` (shared Redis backend):** Rate limiting uses an atomic Redis Lua script (`INCR` + `EXPIRE` + `TTL`) and conversation context uses `SETEX` with a 30-minute TTL, both shared across instances. Check `GET /health` → `cache_backend` (`"redis"` when live, `"in_memory..."` when using fallback).
+- **Recommended TLS format:** `REDIS_URL=rediss://USER:PASSWORD@HOST:6379/0` (never commit real credentials).
+- **Timeouts & resilience:** `REDIS_CONNECT_TIMEOUT_SECONDS=1.5`, `REDIS_SOCKET_TIMEOUT_SECONDS=1.5`, and `REDIS_RETRY_COOLDOWN_SECONDS=30` prevent Redis outages from blocking API requests. If Redis goes down, requests degrade to process-local memory rather than crashing the API (meaning multi-worker limits temporarily become per-worker until Redis recovers).
+
 ## 3. Frontend — Vercel
 
 1. Import the GitHub repository into Vercel.

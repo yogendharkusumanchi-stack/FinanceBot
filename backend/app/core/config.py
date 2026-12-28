@@ -105,6 +105,48 @@ def redact_database_url(url: str | None) -> str:
         return "<invalid-database-url>"
 
 
+def redact_redis_url(url: str | None) -> str:
+    """Return a safe-to-log Redis URL with any credentials masked."""
+    if not url or not url.strip():
+        return "<unset>"
+    try:
+        parsed = urlsplit(url.strip())
+        scheme = parsed.scheme.lower()
+        if scheme not in ("redis", "rediss") or not parsed.hostname:
+            return "<invalid-redis-url>"
+        host = parsed.hostname
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port is not None else ""
+        auth = "***@" if (parsed.username is not None or parsed.password is not None) else ""
+        path = parsed.path or ""
+        return f"{scheme}://{auth}{host}{port}{path}"
+    except ValueError:
+        return "<invalid-redis-url>"
+
+
+def _validate_redis_url(raw_url: str) -> None:
+    """Validate optional REDIS_URL without ever echoing credentials."""
+    url = raw_url.strip()
+    if not url:
+        return
+    if "<" in url or ">" in url:
+        raise RuntimeError("REDIS_URL must not contain placeholder angle brackets.")
+    try:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        port = parsed.port
+    except ValueError as exc:
+        raise RuntimeError("REDIS_URL contains an invalid port or URL syntax.") from exc
+    if scheme not in ("redis", "rediss"):
+        raise RuntimeError("REDIS_URL must use redis:// or rediss:// scheme.")
+    if not parsed.hostname:
+        raise RuntimeError("REDIS_URL must include a hostname.")
+    if parsed.hostname.upper() == "HOST" or parsed.password == "PASSWORD":
+        raise RuntimeError("REDIS_URL must not use placeholder host or password values.")
+    _ = port
+
+
 def _validate_cors_origin(raw_origin: str, *, is_production: bool) -> str:
     """Validate and normalize a single CORS origin string (scheme://host[:port])."""
     origin = raw_origin.strip()
@@ -184,8 +226,11 @@ class Settings(BaseSettings):
     default_timezone: str = "Asia/Kolkata"
     default_currency: str = "INR"
 
-    # Optional Redis (rate limiting + assistant context; falls back to in-memory locally)
-    redis_url: str | None = None
+    # Optional Redis (shared rate limiting + assistant context; falls back to in-memory locally)
+    redis_url: str | None = Field(default=None, repr=False)
+    redis_connect_timeout_seconds: float = 1.5
+    redis_socket_timeout_seconds: float = 1.5
+    redis_retry_cooldown_seconds: float = 30.0
     assistant_context_ttl_seconds: int = 1800  # 30 minutes
 
     # Configurable API rate limits (requests per 60s window)
@@ -338,10 +383,21 @@ class Settings(BaseSettings):
         for origin in non_empty:
             _validate_cors_origin(origin, is_production=self.is_production)
 
+    def validate_redis_config(self) -> None:
+        raw = (self.redis_url or "").strip()
+        if raw:
+            _validate_redis_url(raw)
+        if self.redis_connect_timeout_seconds <= 0 or self.redis_socket_timeout_seconds <= 0:
+            raise RuntimeError("Redis timeout settings must be greater than zero.")
+        if self.redis_retry_cooldown_seconds < 0:
+            raise RuntimeError("REDIS_RETRY_COOLDOWN_SECONDS must be non-negative.")
+
     def validate_production_config(self) -> None:
         self.validate_production_secrets()
         self.validate_production_database()
         self.validate_production_cors()
+        if self.is_production:
+            self.validate_redis_config()
 
     @model_validator(mode="after")
     def _enforce_production_config(self) -> "Settings":

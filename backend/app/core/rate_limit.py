@@ -9,10 +9,16 @@ Security notes:
 - Authenticated endpoints (assistant, categorize, exports) key on the verified
   JWT user ID when a valid Bearer token is present, falling back to the resolved
   client IP otherwise.
+- Distributed limiting uses an atomic Redis Lua script (INCR + EXPIRE + TTL) when
+  Redis is configured and reachable.
+- Fail-open trade-off: if Redis becomes unreachable, requests degrade to process-local
+  in-memory limiting rather than crashing the API. During an outage across N workers,
+  effective throughput can reach up to N * limit until Redis recovers.
 """
 from __future__ import annotations
 
 import ipaddress
+import logging
 import time
 from collections import deque
 from threading import Lock
@@ -22,7 +28,22 @@ import jwt
 from fastapi import HTTPException, Request, status
 
 from app.core.config import settings
-from app.core.redis_client import get_redis_client
+from app.core.redis_client import get_redis_client, mark_redis_unavailable
+
+logger = logging.getLogger(__name__)
+
+# Atomic fixed-window counter: increments key, sets expiry on creation (or repairs missing
+# expiry if ttl < 0), and returns {count, ttl} in one round-trip.
+_RATE_LIMIT_LUA = """
+local current = redis.call("INCR", KEYS[1])
+local window = tonumber(ARGV[1])
+local ttl = redis.call("TTL", KEYS[1])
+if current == 1 or ttl < 0 then
+    redis.call("EXPIRE", KEYS[1], window)
+    ttl = window
+end
+return {current, ttl}
+"""
 
 
 class SlidingWindowRateLimiter:
@@ -40,14 +61,26 @@ class SlidingWindowRateLimiter:
             return self._check_memory(key, limit, window_seconds)
         redis_key = f"rl:{key}"
         try:
-            count = int(client.incr(redis_key))
-            if count == 1:
-                client.expire(redis_key, window_seconds)
+            eval_fn = getattr(client, "eval", None)
+            if callable(eval_fn):
+                result = eval_fn(_RATE_LIMIT_LUA, 1, redis_key, window_seconds)
+                count = int(result[0])
+                ttl = int(result[1])
+            else:
+                count = int(client.incr(redis_key))
+                ttl = int(client.ttl(redis_key))
+                if count == 1 or ttl < 0:
+                    client.expire(redis_key, window_seconds)
+                    ttl = window_seconds
             if count > limit:
-                ttl = int(client.ttl(redis_key) or window_seconds)
-                return False, max(1, ttl)
+                return False, max(1, ttl if ttl > 0 else window_seconds)
             return True, 0
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Redis rate limiter error (%s); falling back to process-local memory.",
+                type(exc).__name__,
+            )
+            mark_redis_unavailable(exc, failed_client=client)
             return self._check_memory(key, limit, window_seconds)
 
     def _check_memory(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
